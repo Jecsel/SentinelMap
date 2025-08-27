@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Camera Map with Panel</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            height: 100vh;
+        }
+
+        #map {
+            flex: 3;
+        }
+
+        #panel {
+            flex: 1;
+            padding: 10px;
+            border-left: 2px solid #ccc;
+            overflow-y: auto;
+            font-family: Arial, sans-serif;
+        }
+
+        .camera-item {
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            padding: 8px;
+            margin-bottom: 8px;
+            background: #f9f9f9;
+        }
+
+        .camera-item input,
+        .camera-item textarea {
+            width: 100%;
+            margin-top: 5px;
+            padding: 5px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="map"></div>
+    <div id="panel">
+        <h3>Cameras</h3>
+        <div id="cameraList"></div>
+    </div>
+
+
+    <!-- <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script> -->
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+    <script src="https://rawcdn.githack.com/rowanwins/leaflet-easyPrint/gh-pages/dist/bundle.js"></script>
+    <script>
+        var map = L.map('map').setView([14.5995, 120.9842], 13); // Manila coords
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19
+        }).addTo(map);
+
+        var printer = L.easyPrint({
+            title: 'Export Map',
+            position: 'topleft',
+            sizeModes: ['Current', 'A4Portrait', 'A4Landscape'],
+            filename: 'map-export',
+            exportOnly: true,
+            hideControlContainer: false
+        }).addTo(map);
+
+        var cameraIcon = L.icon({
+            iconUrl: "https://cdn-icons-png.flaticon.com/512/2709/2709318.png",
+            iconSize: [32, 32]
+        });
+
+        var cameras = [];
+
+        // Fetch cameras from backend
+        async function loadCameras() {
+            let res = await fetch("/api/cameras");
+            cameras = await res.json();
+
+            // sort DESC by id
+            cameras.sort((a, b) => b.id - a.id);
+
+            cameras.forEach(addMarkerForCamera);
+            updatePanel();
+            }
+
+        // Add marker on map click
+        map.on("click", function (e) {
+            let camera = {
+                name: "New Camera",
+                ip: "",
+                description: "",
+                lat: e.latlng.lat,
+                lng: e.latlng.lng
+            };
+            saveCamera(camera);
+        });
+
+        // Save new camera to backend
+        async function saveCamera(camera) {
+            let res = await fetch("/api/cameras", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(camera)
+            });
+            let saved = await res.json();
+            cameras.unshift(saved); // add to the beginning for DESC order
+            addMarkerForCamera(saved);
+            updatePanel();
+        }
+
+        function downloadMap() {
+            const mapElement = document.getElementById('map');
+            html2canvas(mapElement).then(canvas => {
+                const link = document.createElement('a');
+                link.download = 'map-export.png';
+                link.href = canvas.toDataURL();
+                link.click();
+            });
+        }
+
+        // Add marker to map
+        function addMarkerForCamera(camera) {
+            var marker = L.marker([camera.lat, camera.lng], { icon: cameraIcon, draggable: true }).addTo(map);
+            marker.bindPopup(camera.name);
+
+            marker.on("dragend", async function () {
+                var pos = marker.getLatLng();
+                camera.lat = pos.lat;
+                camera.lng = pos.lng;
+                await fetch(`/api/cameras/${camera.id}`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(camera)
+                });
+                updatePanel();
+            });
+
+            camera.marker = marker;
+        }
+
+        // Update side panel
+        function updatePanel() {
+            var panel = document.getElementById("cameraList");
+            panel.innerHTML = "";
+            cameras.forEach(function (cam) {
+                var div = document.createElement("div");
+                div.className = "camera-item";
+                div.innerHTML = `
+          <label>Name:</label>
+          <input type="text" value="${cam.name}" 
+                 oninput="updateCamera(${cam.id}, 'name', this.value)" />
+          <label>IP:</label>
+          <input type="text" value="${cam.ip}" 
+                 oninput="updateCamera(${cam.id}, 'ip', this.value)" />
+          <label>Description:</label>
+          <textarea oninput="updateCamera(${cam.id}, 'description', this.value)">${cam.description}</textarea>
+          <p><strong>Lat:</strong> ${cam.lat.toFixed(5)}, 
+             <strong>Lng:</strong> ${cam.lng.toFixed(5)}</p>
+             <button onclick="deleteCamera(${cam.id})" style="background:red;color:white;border:none;padding:5px 10px;border-radius:4px;cursor:pointer;">
+        Delete
+      </button>
+        `;
+                panel.appendChild(div);
+            });
+        }
+
+        // Delete camera
+        async function deleteCamera(id) {
+            if (!confirm("Are you sure you want to delete this camera?")) return;
+
+            try {
+                // Call backend
+                const res = await fetch(`/api/cameras/${id}`, { method: "DELETE" });
+
+                if (res.ok) {
+                    // Find the camera
+                    const cam = cameras.find(c => c.id === id);
+
+                    // Remove marker from map immediately
+                    if (cam && cam.marker) {
+                        map.removeLayer(cam.marker);
+                    }
+
+                    // Remove from local array
+                    cameras = cameras.filter(c => c.id !== id);
+
+                    // Refresh side panel
+                    updatePanel();
+                } else {
+                    console.error("Failed to delete camera:", await res.text());
+                }
+            } catch (err) {
+                console.error("Error deleting camera:", err);
+            }
+        }
+
+
+
+        function updateCamera(id, field, value) {
+            const camera = cameras.find(c => c.id === id);
+            if (camera) {
+                camera[field] = value;
+
+                // Keep marker position updated
+                if (camera.marker) {
+                    const pos = camera.marker.getLatLng();
+                    camera.lat = pos.lat;
+                    camera.lng = pos.lng;
+                }
+
+                // Send update to backend
+                fetch(`/api/cameras/${id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id: camera.id,
+                        name: camera.name,
+                        ip: camera.ip,
+                        description: camera.description,
+                        lat: camera.lat,
+                        lng: camera.lng
+                    })
+                })
+                    .then(res => res.json())
+                    .then(data => console.log("Updated:", data))
+                    .catch(err => console.error("Update failed:", err));
+            }
+        }
+
+        loadCameras();
+    </script>
+</body>
+
+</html>
